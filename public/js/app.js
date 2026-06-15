@@ -966,6 +966,12 @@
   // 热力图色阶
   const HEATMAP_COLORS = ['#ebedf0', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
 
+  // ECharts 实例注册表，用于销毁旧实例防止内存泄漏
+  const _echarts = {};
+  window.addEventListener('resize', () => {
+    Object.values(_echarts).forEach(c => { if (c && c.resize) c.resize(); });
+  });
+
   async function renderDashboard(container) {
     container.appendChild(el('h1', { className: 'section-title' }, ['Dashboard']));
     container.appendChild(el('p', { className: 'section-subtitle' }, ['Issue 修复全局概览与数据洞察']));
@@ -987,36 +993,36 @@
     // 1. 热力图（占满一行）
     const heatCard = el('div', { className: 'card dash-card-wide' });
     heatCard.appendChild(el('h2', {}, ['修复热力图（近 6 个月）']));
-    const heatCanvas = el('canvas', { id: 'dash-heatmap', width: '720', height: '120', style: 'width:100%;height:auto;' });
-    heatCard.appendChild(heatCanvas);
+    const heatBox = el('div', { id: 'dash-heatmap', className: 'chart-box chart-box-wide' });
+    heatCard.appendChild(heatBox);
     grid.appendChild(heatCard);
 
     // 2. Token 趋势
     const tokenCard = el('div', { className: 'card' });
     tokenCard.appendChild(el('h2', {}, ['Token 消耗趋势']));
-    const tokenCanvas = el('canvas', { id: 'dash-token-trend' });
-    tokenCard.appendChild(tokenCanvas);
+    const tokenBox = el('div', { id: 'dash-token-trend', className: 'chart-box' });
+    tokenCard.appendChild(tokenBox);
     grid.appendChild(tokenCard);
 
     // 3. PR 状态分布
     const prCard = el('div', { className: 'card' });
     prCard.appendChild(el('h2', {}, ['任务状态分布']));
-    const prCanvas = el('canvas', { id: 'dash-pr-status' });
-    prCard.appendChild(prCanvas);
+    const prBox = el('div', { id: 'dash-pr-status', className: 'chart-box' });
+    prCard.appendChild(prBox);
     grid.appendChild(prCard);
 
     // 4. 各仓库 Issue 数量
     const repoCard = el('div', { className: 'card' });
     repoCard.appendChild(el('h2', {}, ['各仓库 Issue 数量']));
-    const repoCanvas = el('canvas', { id: 'dash-repo-issues' });
-    repoCard.appendChild(repoCanvas);
+    const repoBox = el('div', { id: 'dash-repo-issues', className: 'chart-box' });
+    repoCard.appendChild(repoBox);
     grid.appendChild(repoCard);
 
     // 5. 平均修复时长
     const durCard = el('div', { className: 'card' });
     durCard.appendChild(el('h2', {}, ['平均修复时长（近 7 天）']));
-    const durCanvas = el('canvas', { id: 'dash-duration' });
-    durCard.appendChild(durCanvas);
+    const durBox = el('div', { id: 'dash-duration', className: 'chart-box' });
+    durCard.appendChild(durBox);
     grid.appendChild(durCard);
 
     container.appendChild(grid);
@@ -1052,6 +1058,10 @@
 
     // ---- 渲染图表（延迟渲染，等 DOM 就位） ----
     requestAnimationFrame(() => {
+      // 销毁旧的 ECharts 实例
+      Object.keys(_echarts).forEach(key => {
+        if (_echarts[key]) { _echarts[key].dispose(); delete _echarts[key]; }
+      });
       renderHeatmap(heatmap);
       renderTokenTrend(tokenTrend);
       renderPrStatus(prStatus);
@@ -1067,113 +1077,143 @@
     return c;
   }
 
-  // ---- 热力图（Canvas 手绘 GitHub 贡献图风格） ----
+  // ---- 热力图（ECharts calendar 热力图风格） ----
   function renderHeatmap(data) {
-    const canvas = document.getElementById('dash-heatmap');
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    const weeks = 27; // ~6 个月
-    const dpr = window.devicePixelRatio || 1;
-    const labelOffsetX = 28; // 星期标签区宽度
-    const labelOffsetY = 14; // 月份标签区高度
-
-    // 自适应容器宽度：cellSize 由卡片宽度反推
-    const containerWidth = canvas.parentElement.clientWidth - 48; // 减去卡片内边距
-    const gap = 2;
-    const cellSize = Math.max(4, Math.floor((containerWidth - labelOffsetX - gap * weeks) / weeks) - gap);
-    const cellStep = cellSize + gap;
-
-    canvas.width = (labelOffsetX + weeks * cellStep + 4) * dpr;
-    canvas.height = (labelOffsetY + 7 * cellStep + 4) * dpr;
-    canvas.style.width = (labelOffsetX + weeks * cellStep + 4) + 'px';
-    canvas.style.height = (labelOffsetY + 7 * cellStep + 4) + 'px';
-    ctx.scale(dpr, dpr);
+    const container = document.getElementById('dash-heatmap');
+    if (!container || !window.echarts) return;
+    const chart = echarts.init(container);
+    _echarts['heatmap'] = chart;
 
     // 建立 date -> count 映射
     const countMap = {};
-    for (const row of data) { countMap[row.date] = row.count; }
-
-    // 找到 6 个月前的周一（统一按 Asia/Shanghai 计算）
-    const nowMs = Date.now();
-    const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
-    const today = new Date(nowMs + SHANGHAI_OFFSET_MS);
-    const startDate = new Date(today);
-    startDate.setDate(startDate.getDate() - weeks * 7 - startDate.getDay());
-
-    const months = ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'];
-    const dayLabels = ['日','一','二','三','四','五','六'];
-
-    const maxCount = Math.max(1, ...data.map(d => d.count));
-
-    for (let w = 0; w < weeks; w++) {
-      for (let d = 0; d < 7; d++) {
-        const date = new Date(startDate);
-        date.setDate(date.getDate() + w * 7 + d);
-        if (date > today) continue;
-
-        const yyyy = date.getFullYear();
-        const mm = String(date.getMonth() + 1).padStart(2, '0');
-        const dd = String(date.getDate()).padStart(2, '0');
-        const key = `${yyyy}-${mm}-${dd}`;
-        const count = countMap[key] || 0;
-
-        let level = 0;
-        if (count > 0) {
-          const ratio = count / maxCount;
-          if (ratio <= 0.25) level = 1;
-          else if (ratio <= 0.5) level = 2;
-          else if (ratio <= 0.75) level = 3;
-          else level = 4;
-        }
-
-        const x = w * cellStep + labelOffsetX;
-        const y = d * cellStep + labelOffsetY;
-        ctx.fillStyle = HEATMAP_COLORS[level];
-        ctx.beginPath();
-        ctx.roundRect(x, y, cellSize, cellSize, 2);
-        ctx.fill();
-      }
-      // 月份标签（每月第一周显示）
-      const firstDay = new Date(startDate);
-      firstDay.setDate(firstDay.getDate() + w * 7);
-      if (firstDay.getDate() <= 7 && firstDay <= today) {
-        ctx.fillStyle = '#6c6a64';
-        ctx.font = '10px sans-serif';
-        ctx.fillText(months[firstDay.getMonth()], w * cellStep + labelOffsetX, 10);
-      }
+    let maxCount = 1;
+    for (const row of data) {
+      countMap[row.date] = row.count;
+      if (row.count > maxCount) maxCount = row.count;
     }
 
-    // 星期标签
-    ctx.fillStyle = '#6c6a64';
-    ctx.font = '10px sans-serif';
-    for (let d = 0; d < 7; d += 2) {
-      ctx.fillText(dayLabels[d], 0, d * cellStep + labelOffsetY + cellSize * 0.75);
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const endDate = `${yyyy}-${mm}-${dd}`;
+
+    // 起始日期：6 个月前
+    const start = new Date(now);
+    start.setMonth(start.getMonth() - 6);
+    const sy = start.getFullYear();
+    const sm = String(start.getMonth() + 1).padStart(2, '0');
+    const sd = String(start.getDate()).padStart(2, '0');
+    const startDate = `${sy}-${sm}-${sd}`;
+
+    // 生成日历数据
+    const calData = [];
+    const cursor = new Date(start);
+    while (cursor <= now) {
+      const cy = cursor.getFullYear();
+      const cm = String(cursor.getMonth() + 1).padStart(2, '0');
+      const cd = String(cursor.getDate()).padStart(2, '0');
+      const key = `${cy}-${cm}-${cd}`;
+      calData.push([key, countMap[key] || 0]);
+      cursor.setDate(cursor.getDate() + 1);
     }
+
+    chart.setOption({
+      tooltip: {
+        formatter: function (p) { return p.value[0] + '<br/>修复: ' + p.value[1] + ' 次'; }
+      },
+      visualMap: {
+        show: true,
+        min: 0,
+        max: maxCount,
+        type: 'piecewise',
+        orient: 'horizontal',
+        left: 'center',
+        bottom: 0,
+        pieces: [
+          { lte: 0, color: '#ebedf0', label: '0' },
+          { gt: 0, lte: Math.ceil(maxCount * 0.25), color: '#9be9a8', label: '1' },
+          { gt: Math.ceil(maxCount * 0.25), lte: Math.ceil(maxCount * 0.5), color: '#40c463', label: '2' },
+          { gt: Math.ceil(maxCount * 0.5), lte: Math.ceil(maxCount * 0.75), color: '#30a14e', label: '3' },
+          { gt: Math.ceil(maxCount * 0.75), color: '#216e39', label: '4+' },
+        ],
+        textStyle: { color: '#6c6a64', fontSize: 10 },
+      },
+      calendar: {
+        top: 20,
+        left: 40,
+        right: 20,
+        bottom: 40,
+        cellSize: ['auto', 13],
+        range: [startDate, endDate],
+        itemStyle: { borderWidth: 2, borderColor: '#fff', borderRadius: 2 },
+        splitLine: { show: false },
+        yearLabel: { show: false },
+        monthLabel: { color: '#6c6a64', fontSize: 10, nameMap: 'ZH' },
+        dayLabel: {
+          color: '#6c6a64', fontSize: 10,
+          nameMap: ['日', '一', '二', '三', '四', '五', '六'],
+          firstDay: 1,
+        },
+      },
+      series: [{
+        type: 'heatmap',
+        coordinateSystem: 'calendar',
+        data: calData,
+      }],
+    });
   }
 
   // ---- 折线图：Token 趋势（按天） ----
   function renderTokenTrend(data) {
     if (!data.length) return;
-    const canvas = document.getElementById('dash-token-trend');
-    if (!canvas || !window.Chart) return;
-    new Chart(canvas, {
-      type: 'line',
-      data: {
-        labels: data.map(d => d.day),
-        datasets: [
-          { label: '输入 Token', data: data.map(d => d.input), borderColor: '#cc785c', backgroundColor: 'rgba(204,120,92,0.08)', tension: 0.3, fill: true, pointRadius: 4, pointBackgroundColor: '#cc785c' },
-          { label: '输出 Token', data: data.map(d => d.output), borderColor: '#5db8a6', backgroundColor: 'rgba(93,184,166,0.08)', tension: 0.3, fill: true, pointRadius: 4, pointBackgroundColor: '#5db8a6' },
-          { label: '缓存创建', data: data.map(d => d.cache), borderColor: '#e8a55a', backgroundColor: 'rgba(232,165,90,0.08)', tension: 0.3, fill: true, pointRadius: 4, pointBackgroundColor: '#e8a55a' },
-        ]
+    const container = document.getElementById('dash-token-trend');
+    if (!container || !window.echarts) return;
+    const chart = echarts.init(container);
+    _echarts['tokenTrend'] = chart;
+
+    chart.setOption({
+      tooltip: { trigger: 'axis' },
+      legend: {
+        bottom: 0,
+        itemGap: 16,
+        icon: 'circle',
+        data: ['输入 Token', '输出 Token', '缓存创建'],
       },
-      options: {
-        responsive: true,
-        plugins: { legend: { position: 'bottom', labels: { padding: 16, usePointStyle: true, pointStyle: 'circle' } } },
-        scales: {
-          x: { ticks: { maxRotation: 45, callback: v => v.slice(5) } }, // 去掉年份，只显示 MM-DD
-          y: { beginAtZero: true, ticks: { callback: v => formatTokenCount(v) } },
+      grid: { top: 16, right: 20, bottom: 48, left: 50, containLabel: false },
+      xAxis: {
+        type: 'category',
+        data: data.map(d => d.day),
+        axisLabel: { formatter: v => v.slice(5) },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLabel: { formatter: v => formatTokenCount(v) },
+      },
+      series: [
+        {
+          name: '输入 Token', type: 'line', smooth: true,
+          symbol: 'circle', symbolSize: 6,
+          itemStyle: { color: '#cc785c' },
+          areaStyle: { color: 'rgba(204,120,92,0.08)' },
+          data: data.map(d => d.input),
         },
-      }
+        {
+          name: '输出 Token', type: 'line', smooth: true,
+          symbol: 'circle', symbolSize: 6,
+          itemStyle: { color: '#5db8a6' },
+          areaStyle: { color: 'rgba(93,184,166,0.08)' },
+          data: data.map(d => d.output),
+        },
+        {
+          name: '缓存创建', type: 'line', smooth: true,
+          symbol: 'circle', symbolSize: 6,
+          itemStyle: { color: '#e8a55a' },
+          areaStyle: { color: 'rgba(232,165,90,0.08)' },
+          data: data.map(d => d.cache),
+        },
+      ],
     });
   }
 
@@ -1181,90 +1221,113 @@
   function renderPrStatus(prStatus) {
     const labels = Object.keys(prStatus);
     if (!labels.length) return;
-    const canvas = document.getElementById('dash-pr-status');
-    if (!canvas || !window.Chart) return;
-    new Chart(canvas, {
-      type: 'doughnut',
-      data: {
-        labels: labels.map(l => STATUS_LABELS[l] || l),
-        datasets: [{
-          data: labels.map(l => prStatus[l]),
-          backgroundColor: labels.map(l => STATUS_COLORS[l] || '#8e8b82'),
-          borderWidth: 0,
-          hoverOffset: 6,
-        }]
+    const container = document.getElementById('dash-pr-status');
+    if (!container || !window.echarts) return;
+    const chart = echarts.init(container);
+    _echarts['prStatus'] = chart;
+
+    const seriesData = labels.map(l => ({
+      name: STATUS_LABELS[l] || l,
+      value: prStatus[l],
+      itemStyle: { color: STATUS_COLORS[l] || '#8e8b82' },
+    }));
+
+    chart.setOption({
+      tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+      legend: {
+        bottom: 0,
+        itemGap: 14,
+        icon: 'circle',
+        data: labels.map(l => STATUS_LABELS[l] || l),
       },
-      options: {
-        responsive: true,
-        cutout: '55%',
-        plugins: { legend: { position: 'bottom', labels: { padding: 14, usePointStyle: true, pointStyle: 'circle' } } },
-      }
+      series: [{
+        type: 'pie',
+        radius: ['45%', '70%'],
+        center: ['50%', '45%'],
+        avoidLabelOverlap: true,
+        itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
+        label: { show: false },
+        emphasis: { label: { show: true, fontSize: 14, fontWeight: 'bold' } },
+        data: seriesData,
+      }],
     });
   }
 
   // ---- 堆叠柱状图：各仓库 Issue 数量（按状态拆分） ----
   function renderRepoIssues(data) {
     if (!data.length) return;
-    const canvas = document.getElementById('dash-repo-issues');
-    if (!canvas || !window.Chart) return;
-    new Chart(canvas, {
-      type: 'bar',
-      data: {
-        labels: data.map(d => d.repo),
-        datasets: [
-          {
-            label: '已关闭（merged/failed）',
-            data: data.map(d => d.closed),
-            backgroundColor: '#5db872',
-            borderRadius: { topLeft: 4, topRight: 4 },
-            maxBarThickness: 48,
-          },
-          {
-            label: '进行中',
-            data: data.map(d => d.open),
-            backgroundColor: '#e8a55a',
-            borderRadius: { bottomLeft: 4, bottomRight: 4 },
-            maxBarThickness: 48,
-          },
-        ]
+    const container = document.getElementById('dash-repo-issues');
+    if (!container || !window.echarts) return;
+    const chart = echarts.init(container);
+    _echarts['repoIssues'] = chart;
+
+    chart.setOption({
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: {
+        bottom: 0,
+        itemGap: 14,
+        icon: 'roundRect',
+        data: ['已关闭（merged/failed）', '进行中'],
       },
-      options: {
-        responsive: true,
-        indexAxis: 'y',
-        plugins: { legend: { position: 'bottom', labels: { padding: 14, usePointStyle: true, pointStyle: 'rect' } } },
-        scales: {
-          x: { stacked: true, beginAtZero: true, ticks: { stepSize: 1 } },
-          y: { stacked: true },
+      grid: { top: 12, right: 20, bottom: 48, left: 20, containLabel: true },
+      xAxis: {
+        type: 'value',
+        minInterval: 1,
+      },
+      yAxis: {
+        type: 'category',
+        data: data.map(d => d.repo),
+        axisLabel: { width: 100, overflow: 'truncate' },
+      },
+      series: [
+        {
+          name: '已关闭（merged/failed）',
+          type: 'bar',
+          stack: 'total',
+          barMaxWidth: 48,
+          itemStyle: { color: '#5db872', borderRadius: [4, 0, 0, 4] },
+          data: data.map(d => d.closed),
         },
-      }
+        {
+          name: '进行中',
+          type: 'bar',
+          stack: 'total',
+          barMaxWidth: 48,
+          itemStyle: { color: '#e8a55a', borderRadius: [0, 4, 4, 0] },
+          data: data.map(d => d.open),
+        },
+      ],
     });
   }
 
   // ---- 柱状图：平均修复时长（最近 7 天，按天） ----
   function renderDurationByMonth(data) {
     if (!data.length) return;
-    const canvas = document.getElementById('dash-duration');
-    if (!canvas || !window.Chart) return;
-    new Chart(canvas, {
-      type: 'bar',
-      data: {
-        labels: data.map(d => d.day),
-        datasets: [{
-          label: '平均时长',
-          data: data.map(d => Math.round(d.avg_ms / 1000 / 60)), // 分钟
-          backgroundColor: '#5da0db',
-          borderRadius: 6,
-          maxBarThickness: 48,
-        }]
+    const container = document.getElementById('dash-duration');
+    if (!container || !window.echarts) return;
+    const chart = echarts.init(container);
+    _echarts['duration'] = chart;
+
+    chart.setOption({
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      grid: { top: 16, right: 20, bottom: 24, left: 48, containLabel: false },
+      xAxis: {
+        type: 'category',
+        data: data.map(d => d.day),
+        axisLabel: { formatter: v => v.slice(5) },
       },
-      options: {
-        responsive: true,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { ticks: { callback: v => v.slice(5) } }, // 去掉年份，只显示 MM-DD
-          y: { beginAtZero: true, title: { display: true, text: '分钟' } },
-        },
-      }
+      yAxis: {
+        type: 'value',
+        name: '分钟',
+        minInterval: 1,
+      },
+      series: [{
+        name: '平均时长',
+        type: 'bar',
+        barMaxWidth: 48,
+        itemStyle: { color: '#5da0db', borderRadius: [6, 6, 0, 0] },
+        data: data.map(d => Math.round(d.avg_ms / 1000 / 60)), // 分钟
+      }],
     });
   }
 
