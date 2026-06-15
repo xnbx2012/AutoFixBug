@@ -1,13 +1,17 @@
-const { getOctokitForAuth } = require('../github/client');
+const { getOctokit } = require('../github/client');
 const queries = require('../db/queries');
 
 /**
  * 创建 Pull Request
+ * 始终使用 Personal Access Token（PAT）进行 PR 操作，避免 GitHub App token
+ * 在某些仓库配置下触发 "base: invalid" 验证错误。
  * @param {object} opts { owner, repo, title, head, base, body, issueNumber, authContext }
  * @returns {Promise<object>} PR 对象
  */
 async function createPullRequest({ owner, repo, title, head, base, body, issueNumber, authContext }) {
-  const octokit = await getOctokitForAuth(authContext);
+  // 始终使用 PAT 创建 PR，避免 GitHub App installation token 导致的
+  // Validation Failed: {"resource":"PullRequest","field":"base","code":"invalid"} 错误
+  const octokit = getOctokit();
 
   const { data: pr } = await octokit.pulls.create({
     owner,
