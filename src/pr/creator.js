@@ -1,23 +1,27 @@
-const { getOctokit } = require('../github/client');
+const { getOctokitForAuth } = require('../github/client');
 const queries = require('../db/queries');
 
 /**
  * 创建 Pull Request
- * 始终使用 Personal Access Token（PAT）进行 PR 操作，避免 GitHub App token
- * 在某些仓库配置下触发 "base: invalid" 验证错误。
  * @param {object} opts { owner, repo, title, head, base, body, issueNumber, authContext }
+ * @param {object|null} opts.authContext { authType: 'user'|'app', owner, repo }
+ *   - 'app' 模式：使用 GitHub App installation token，head 自动加 owner: 前缀
+ *   - 'user' 模式或 null：使用 PAT（向下兼容）
  * @returns {Promise<object>} PR 对象
  */
 async function createPullRequest({ owner, repo, title, head, base, body, issueNumber, authContext }) {
-  // 始终使用 PAT 创建 PR，避免 GitHub App installation token 导致的
-  // Validation Failed: {"resource":"PullRequest","field":"base","code":"invalid"} 错误
-  const octokit = getOctokit();
+  // 根据 authContext 选择认证方式：App 模式使用 installation token，user 模式使用 PAT
+  const octokit = await getOctokitForAuth(authContext);
+
+  // GitHub App installation token 要求 head 使用 "owner:branch" 格式
+  // 避免 Validation Failed: {"resource":"PullRequest","field":"base","code":"invalid"} 错误
+  const headRef = (authContext && authContext.authType === 'app') ? `${owner}:${head}` : head;
 
   const { data: pr } = await octokit.pulls.create({
     owner,
     repo,
     title,
-    head,
+    head: headRef,
     base,
     body: body,
     draft: false,
